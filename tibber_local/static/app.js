@@ -3,7 +3,7 @@ const $ = id => document.getElementById(id);
 const fmt = (v, digits=2) => v == null ? '—' : new Intl.NumberFormat('en-GB', {maximumFractionDigits:digits, minimumFractionDigits:digits}).format(v);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const months = ['January','February','March','April','May','June','July','August','September','October','November','December'];
-let initialized = false, busy = false, lastSignature = '', data, status, requestId = 0;
+let initialized = false, busy = false, lastSignature = '', data, status, requestId = 0, shiftRequestId = 0, cutoffInitialized = false;
 async function request(path, body) {
   const response = await fetch(path, body === undefined ? {} : {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
   const value = await response.json();
@@ -59,7 +59,10 @@ function render() {
   const d=data,s=d.summary,c=d.currency;
   const cards=[['Consumption',fmt(s.kwh,1)+' kWh',`${s.known_consumption_hours} observed hours`],['Recorded API cost',fmt(s.api_cost)+' '+c,'Variable consumption cost; not an invoice'],['Hourly − unweighted benchmark',fmt(s.hourly_minus_mean)+' '+c,s.hourly_minus_mean==null?'Needs a complete price month':'Research benchmark; not the billed SLP tariff'],['Scenario coverage',fmt(s.comparable_hours,0)+' hours',`${s.matched_price_hours} hours matched to prices`]];
   $('cards').innerHTML=cards.map(([name,v,note])=>`<article class="card"><h3>${esc(name)}</h3><div class="value">${esc(v)}</div><p>${esc(note)}</p></article>`).join('');
-  plot('cost-chart',d.monthly.map(m=>m.month.slice(2)),[{name:'Hourly scenario',color:'#397de0',values:d.monthly.map(m=>m.monthly_mean_cost==null?null:m.hourly_cost)},{name:'Unweighted benchmark',color:'#19a59d',values:d.monthly.map(m=>m.monthly_mean_cost)}],{bars:true});
+  const byDay=$('month').value!=='all',costRows=byDay?d.daily:d.monthly;
+  const costLabels=costRows.map(r=>byDay?($('year').value==='all'?r.day:r.day.slice(8)):r.month.slice(2));
+  $('cost-period').textContent=byDay?'Daily cost in the selected month · '+c:'Monthly cost · '+c;
+  plot('cost-chart',costLabels,[{name:'Hourly scenario',color:'#397de0',values:costRows.map(r=>r.monthly_mean_cost==null?null:r.hourly_cost)},{name:'Unweighted benchmark',color:'#19a59d',values:costRows.map(r=>r.monthly_mean_cost)}],{bars:true});
   plot('daily-chart',d.daily.map(r=>r.day.slice(5)),[{name:'Consumption kWh',color:'#397de0',values:d.daily.map(r=>r.kwh)}]);
   table('monthly-table',['Month','Hours / full month','kWh',`API cost · ${c}`,`Hourly · ${c}`,`Unweighted benchmark · ${c}`,'Hourly − benchmark',`Known rate cost · ${c}`,'Price pattern'],d.monthly.map(m=>[m.month,`${m.hours} / ${m.expected_hours}`,fmt(m.kwh,1),fmt(m.api_cost),fmt(m.hourly_cost),fmt(m.monthly_mean_cost),fmt(m.hourly_minus_mean),fmt(m.custom_cost),`${m.applied_price_count} distinct API prices`]));
   const series=field=>[false,true].map((weekend,i)=>({name:weekend?'Weekend':'Weekday',color:i?'#19a59d':'#397de0',values:d.profiles.filter(p=>p.weekend===weekend).map(p=>p[field])}));
@@ -79,6 +82,26 @@ function render() {
   $('quality').innerHTML=qa.map(([k,v])=>`<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('');
   $('coverage').textContent=`${d.coverage.first??'No history'} – ${d.coverage.last??'—'} · ${fmt(d.coverage.saved_hours,0)} saved hours · ${d.timezone}`;
 }
+async function loadShifting(){
+  if(!data || !status)return;
+  const rid=++shiftRequestId;
+  $('shift-share-label').textContent=$('shift-share').value+'%';
+  $('shift-results').innerHTML='';$('shift-chart').innerHTML='';$('shift-table').innerHTML='';
+  if(!$('shift-through').value){$('shift-coverage').textContent='Choose the last trusted consumption date to estimate scenarios.';return;}
+  $('shift-coverage').textContent='Calculating historical scenarios…';
+  try{
+    const params=new URLSearchParams({year:$('year').value,month:$('month').value,daytype:$('daytype').value,fraction:Number($('shift-share').value)/100,window:$('shift-window').value,through:$('shift-through').value});
+    const result=await request('/api/evening?'+params);
+    if(rid!==shiftRequestId)return;
+    const names=['Timer 13:00–15:00','Cheapest daytime 2h','Previous-weekend preparation'],colors=['#397de0','#19a59d','#927cc0'],ss=result.scenarios;
+    $('shift-coverage').textContent=`${result.first_day??'No eligible dates'} – ${result.last_day??'—'} · ${result.eligible_days} eligible source days · ${result.excluded_days} incomplete days excluded · ${ss[2].unavailable_target_days} days without a previous-weekend target. Assumed movable excess: ${fmt(ss[0].candidate_kwh,1)} kWh. Date limit: ${result.through}.`;
+    $('shift-results').innerHTML=ss.map((s,i)=>`<article class="card"><h3>${names[i]}</h3><div class="value">${fmt(s.saving)} ${esc(data.currency)}</div><p>Modeled saving · ${fmt(s.shifted_kwh,1)} kWh moved</p></article>`).join('');
+    const daily=$('month').value!=='all',key=daily?'day':'month',rr=ss[0][daily?'daily':'monthly'];
+    const labels=rr.map(r=>daily?($('year').value==='all'?r.day:r.day.slice(8)):r.month);
+    plot('shift-chart',labels,ss.map((s,i)=>({name:names[i],color:colors[i],values:rr.map(r=>s[daily?'daily':'monthly'].find(v=>v[key]===r[key])?.saving??null)})),{bars:true,digits:2});
+    table('shift-table',['Scenario','Moved · kWh',`Modeled cost · ${data.currency}`,'Max added kWh / hour'],ss.map((s,i)=>[names[i],fmt(s.shifted_kwh,1),fmt(s.modeled_cost),fmt(s.max_added_target_hour_kwh,2)]));
+  }catch(e){if(rid===shiftRequestId)$('shift-coverage').textContent=e.message;}
+}
 async function load(){try{
   const currentRequest=++requestId;
   const params=new URLSearchParams({year:$('year').value,month:$('month').value,daytype:$('daytype').value});
@@ -87,9 +110,11 @@ async function load(){try{
   data=result;
   if(!initialized&&data.years.length){$('year').innerHTML='<option value="all">All years</option>'+data.years.map(y=>`<option>${esc(y)}</option>`).join('');$('year').value=data.years.includes('2025')?'2025':data.years.at(-1);initialized=true;return load();}
   render();
+  await loadShifting();
 }catch(e){error(e);}}
 async function poll(){try{
   status=await request('/api/status');busy=status.running;
+  if(!cutoffInitialized){$('shift-through').value=status.research_through||'';cutoffInitialized=true;}
   $('mode').textContent=status.demo?'SYNTHETIC DEMO · no household data':'Private local history';
   $('status').textContent=status.error||status.message; $('status').className=status.error?'error':'';
   $('refresh').disabled=busy||status.demo; $('full-refresh').disabled=busy||status.demo;
@@ -102,9 +127,12 @@ $('month').innerHTML+=[...months].map((m,i)=>`<option value="${String(i+1).padSt
 ['year','month','daytype'].forEach(id=>$(id).addEventListener('change',load));
 document.querySelectorAll('[data-page]').forEach(button=>button.addEventListener('click',()=>{
   document.querySelectorAll('[data-page]').forEach(b=>b.classList.toggle('active',b===button));
-  ['history','patterns','quality'].forEach(p=>$(p+'-page').hidden=p!==button.dataset.page);
-  const copy={history:['What does the timing of consumption cost?','Recorded API costs and transparent tariff scenarios'],patterns:['How does your household use electricity?','Historical patterns first; feasible load shifting comes next'],quality:['What is included in this comparison?','Coverage, update settings and analytical boundaries']}[button.dataset.page];$('page-title').textContent=copy[0];$('subtitle').textContent=copy[1];
+  $('cards').hidden=button.dataset.page==='shifting';
+  ['history','patterns','shifting','quality'].forEach(p=>$(p+'-page').hidden=p!==button.dataset.page);
+  const copy={shifting:['What if evening consumption moves to daytime?','Conditional historical scenarios; unchanged energy, different timing'],history:['What does the timing of consumption cost?','Recorded API costs and transparent tariff scenarios'],patterns:['How does your household use electricity?','Historical patterns first; feasible load shifting comes next'],quality:['What is included in this comparison?','Coverage, update settings and analytical boundaries']}[button.dataset.page];$('page-title').textContent=copy[0];$('subtitle').textContent=copy[1];
 }));
+['shift-window','shift-share','shift-through'].forEach(id=>$(id).addEventListener('change',loadShifting));
+$('shift-share').addEventListener('input',()=>{$('shift-share-label').textContent=$('shift-share').value+'%';});
 $('connection').addEventListener('click',()=>$('setup').hidden=!$('setup').hidden);
 $('refresh').addEventListener('click',()=>action('/api/refresh',{}));
 $('full-refresh').addEventListener('click',()=>action('/api/refresh',{full:true}));

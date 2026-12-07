@@ -126,7 +126,20 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, {**STATE, "configured": bool(conf.get("home_id")),
                 "timezone": conf.get("timezone"), "last_refresh": conf.get("last_refresh"),
                 "refresh_hours": conf.get("refresh_hours", 0), "start": conf.get("start", "2025-01-01"),
-                "demo": conf.get("demo", False)})
+                "demo": conf.get("demo", False), "research_through": conf.get("research_through", "")})
+        if path == "/api/evening":
+            from .evening import simulate_evening
+            params = parse_qs(parsed.query)
+            try:
+                with storage.connect() as db:
+                    result = simulate_evening(storage.read_rows(db, "consumption"), storage.read_rows(db, "prices"),
+                        conf.get("timezone", "Europe/Berlin"),
+                        **{k: params.get(k, ["all"])[0] for k in ("year", "month", "daytype")},
+                        fraction=float(params.get("fraction", ["0.5"])[0]),
+                        window=params.get("window", ["20"])[0], through=params.get("through", [""])[0])
+                return self.reply(200, result)
+            except (ValueError, OverflowError) as error:
+                return self.reply(400, {"error": str(error)})
         if path == "/api/analysis":
             params = parse_qs(parsed.query)
             with storage.connect() as db:

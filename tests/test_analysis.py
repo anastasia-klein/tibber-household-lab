@@ -46,6 +46,16 @@ class AnalysisTests(unittest.TestCase):
         missing = analyze(c,[], 'Europe/Berlin',year='2025',month='02')
         self.assertTrue(all(r['matched_mean_kwh'] is None and r['matched_mean_price'] is None for r in missing['profiles']))
 
+    def test_daily_costs_reconcile_to_month_and_keep_monthly_benchmark(self):
+        c,p=fixture(self.start,744)
+        r=analyze(c,p,'Europe/Berlin',year='2025',month='01')
+        self.assertEqual(len(r['daily']),31)
+        self.assertAlmostEqual(sum(d['hourly_cost'] for d in r['daily']),r['monthly'][0]['hourly_cost'])
+        self.assertAlmostEqual(sum(d['monthly_mean_cost'] for d in r['daily']),r['monthly'][0]['monthly_mean_cost'])
+        partial=analyze(c,p[:24],'Europe/Berlin',year='2025',month='01')
+        self.assertIsNotNone(partial['daily'][0]['hourly_cost'])
+        self.assertTrue(all(d['monthly_mean_cost'] is None for d in partial['daily']))
+
     def test_dst_expected_hours(self):
         self.assertEqual(expected_hours('2025-03',ZoneInfo('Europe/Berlin')),743)
         self.assertEqual(expected_hours('2025-10',ZoneInfo('Europe/Berlin')),745)

@@ -35,6 +35,20 @@ class ServerTests(unittest.TestCase):
     def test_private_api_requires_session(self):
         self.assertEqual(self.get('/api/analysis')[0],403)
 
+    def test_evening_endpoint_validation_and_month_filter(self):
+        self.assertEqual(self.get('/api/evening?through=2025-12-31')[0],403)
+        _,headers,_=self.get('/')
+        auth={'Cookie':headers['Set-Cookie'].split(';')[0]}
+        self.assertEqual(self.get('/api/evening',auth)[0],400)
+        self.assertEqual(self.get('/api/evening?through=2025-12-31&fraction=nan',auth)[0],400)
+        status,_,body=self.get('/api/evening?through=2025-12-31&year=2025&month=02&fraction=0.5',auth)
+        self.assertEqual(status,200)
+        result=json.loads(body)
+        self.assertEqual(result['eligible_days'],28)
+        self.assertEqual(len(result['scenarios']),3)
+        self.assertNotIn('home_id',body.decode())
+        self.assertNotIn('token',body.decode())
+
     def test_rebinding_host_blocked(self):
         self.assertEqual(self.get('/',{'Host':'attacker.invalid'})[0],403)
 

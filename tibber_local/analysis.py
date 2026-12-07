@@ -128,12 +128,19 @@ def analyze(consumption, prices, zone_name, year="all", month="all", daytype="al
         months.append(entry)
         if baseline is not None and dynamic is not None:
             comparison_rows.extend(valid)
+    monthly_rates = {m["month"]: m["monthly_mean_rate"] for m in months}
     daily = []
     byday = defaultdict(list)
     for r in selected:
         byday[r["day"]].append(r)
     for day, records in sorted(byday.items()):
-        daily.append({"day": day, "kwh": total_or_none(records, "kwh"),
+        kwh = total_or_none(records, "kwh")
+        average = monthly_rates[day[:7]]
+        complete = all(number(r["kwh"]) and number(r["price"]) for r in records)
+        hourly_cost = sum(r["kwh"] * r["price"] for r in records) if complete else None
+        daily.append({"day": day, "kwh": kwh,
+                      "hourly_cost": hourly_cost,
+                      "monthly_mean_cost": kwh * average if kwh is not None and average is not None else None,
                       "api_cost": total_or_none(records, "cost"),
                       "price": mean([r["price"] for r in records if number(r["price"])]) if any(number(r["price"]) for r in records) else None})
     profiles = []
